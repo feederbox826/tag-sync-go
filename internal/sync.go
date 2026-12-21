@@ -3,6 +3,7 @@ package internal
 import (
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -37,6 +38,11 @@ type tagEntry struct {
 	ImgDimensions *imgDimensions `json:"imgDimensions,omitempty"`
 	Aliases       []string       `json:"aliases"`
 	StashID       string         `json:"stashID,omitempty"`
+}
+
+type fileMtimeExport struct {
+	Path  string `json:"path"`
+	Mtime string `json:"mtime"`
 }
 
 type statsExport struct {
@@ -109,6 +115,29 @@ func buildFileIndex(tagPath string) (fileIndex, error) {
 	return idx, nil
 }
 
+func buildFileMtimes(tagPath string) ([]fileMtimeExport, error) {
+	var rows []fileMtimeExport
+	err := filepath.WalkDir(tagPath, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(tagPath, path)
+		if err != nil {
+			return err
+		}
+		rows = append(rows, fileMtimeExport{
+			Path:  filepath.ToSlash(rel),
+			Mtime: info.ModTime().UTC().Format(time.RFC3339),
+		})
+		return nil
+	})
+	return rows, err
+}
+
 func (idx fileIndex) find(baseName string, exts ...string) string {
 	for _, ext := range exts {
 		if p, ok := idx[baseName+"."+ext]; ok {
@@ -119,8 +148,7 @@ func (idx fileIndex) find(baseName string, exts ...string) string {
 }
 
 func getAltFiles(tagPath string) map[string]bool {
-	altDir := filepath.Join(tagPath, "alt")
-	entries, err := os.ReadDir(altDir)
+	entries, err := os.ReadDir(filepath.Join(tagPath, "alt"))
 	if err != nil {
 		return nil
 	}
@@ -131,8 +159,7 @@ func getAltFiles(tagPath string) map[string]bool {
 		}
 		base := strings.TrimSuffix(e.Name(), filepath.Ext(e.Name()))
 		base = altSuffixRe.ReplaceAllString(base, "")
-		base = cleanFileName(base) // normalize to match tag fileName
-		out[base] = true
+		out[cleanFileName(base)] = true
 	}
 	return out
 }
@@ -243,13 +270,22 @@ func RunSync(cfg *Config) (map[string]*tagEntry, error) {
 		}
 	}
 
+	fileMtimes, err := buildFileMtimes(cfg.TagPath)
+	if err != nil {
+		return nil, fmt.Errorf("list tag files: %w", err)
+	}
+
 	saniTagExports(inv)
 
-	if err := os.MkdirAll(filepath.Dir(cfg.TagExportPath), 0755); err != nil {
+	if err := os.MkdirAll(cfg.ExportPath, 0755); err != nil {
 		return nil, err
 	}
 	tagJSON, _ := json.Marshal(inv)
-	if err := os.WriteFile(cfg.TagExportPath, tagJSON, 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(cfg.ExportPath, DefaultTagExport), tagJSON, 0644); err != nil {
+		return nil, err
+	}
+	modJSON, _ := json.Marshal(fileMtimes)
+	if err := os.WriteFile(filepath.Join(cfg.ExportPath, DefaultMTimeExport), modJSON, 0644); err != nil {
 		return nil, err
 	}
 
@@ -284,7 +320,7 @@ func RunSync(cfg *Config) (map[string]*tagEntry, error) {
 		Vid:          vidOnly,
 	}
 	statsJSON, _ := json.MarshalIndent(stats, "", "  ")
-	if err := os.WriteFile(cfg.StatsExportPath, statsJSON, 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(cfg.ExportPath, DefaultStatsExport), statsJSON, 0644); err != nil {
 		return nil, err
 	}
 

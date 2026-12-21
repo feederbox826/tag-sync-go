@@ -7,10 +7,10 @@ services:
       - APIKEY=eyJ
       - STASH_URL=http://docker.local:9999
       - TAG_PATH=/tags
-      - CACHE_PATH=/cache
+      - EXPORT_PATH=/export
       - DELETE_EXISTING=false
     volumes:
       - ./:/tags
-      - ./tag-sync:/cache
+      - ./tag-sync/export:/export
     extra_hosts:
       - "docker.local:192.168.0.100"
